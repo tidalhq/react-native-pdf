@@ -7,7 +7,7 @@ const babel = require('@babel/core');
 
 const root = path.resolve(__dirname, '..');
 const compiled = new Map();
-function load(file, mocks, timers, fabric = true) {
+function loadModule(file, mocks, timers, fabric = true) {
     if (!compiled.has(file)) {
         compiled.set(file, babel.transformFileSync(path.join(root, file), {
             babelrc: false, configFile: false,
@@ -25,7 +25,7 @@ function load(file, mocks, timers, fabric = true) {
         setTimeout: fn => { const id = ++timers.id; timers.jobs.set(id, fn); return id; },
         clearTimeout: id => timers.jobs.delete(id),
     }, {filename: file});
-    return exports.default;
+    return exports;
 }
 function environment(os = 'ios', fabric = true, extra = {}) {
     const timers = {id: 0, jobs: new Map(), run() {
@@ -44,21 +44,22 @@ function environment(os = 'ios', fabric = true, extra = {}) {
         react: React,
         'react-native': {Platform: {OS: os}, StyleSheet: {create: x => x},
             View: 'View', Text: 'Text', ScrollView: 'ScrollView', Image: {resolveAssetSource: source => source},
+            NativeModules: {PdfManager: {loadFile: async () => [1, 5, 100, 200], closeFile() {}}},
             requireNativeComponent: () => 'WindowsPDF'},
         'deprecated-react-native-prop-types': {ViewPropTypes: {}},
         './fabric/RNPDFPdfNativeComponent': {__esModule: true, default: 'NativePDF',
             Commands: {setNativePage: (...args) => calls.push(args)}},
         'react-native-blob-util': {},
-        './PdfManager': {loadFile: async () => [1, 5, 100, 200], closeFile() {}},
         './PdfPageView': 'Page', './DoubleTapView': 'DoubleTap',
         './PinchZoomView': 'PinchZoom', './PdfViewFlatList': 'FlatList',
         ...extra,
     };
+    mocks['./PdfManager'] ??= loadModule('PdfManager.js', mocks, timers, fabric);
     let imports = 0;
     Object.defineProperty(mocks, './PdfView', {get() { imports++; return extra['./PdfView'] || 'JSPDF'; }});
     return {timers, mocks, calls, imports: () => imports,
         make(file, props = {}) {
-            const Type = load(file, mocks, timers, fabric);
+            const Type = loadModule(file, mocks, timers, fabric).default;
             return new Type({...Type.defaultProps, ...props});
         }};
 }
@@ -260,6 +261,57 @@ test('custom wrapper receives navigation ref and retains pinch ownership', async
     pdf.setPage(2); env.timers.run(); assert.deepEqual(indices, [1]);
     pdf.props = {...pdf.props, customFlatListWrapper: undefined};
     assert.equal(pdf._shouldEnablePinchZoom(), true);
+});
+
+for (const [route, props] of [
+    ['PDFKit', {}], ['overlay', {renderPageOverlay: () => null}],
+    ['single-page preview', {singlePage: true}], ['legacy', {usePDFKit: false}],
+    ['single-page overlay', {singlePage: true, renderPageOverlay: () => null}],
+]) {
+    test(`iOS ${route}: native percent decoding recovers the exact local filename`, async () => {
+        const env = environment('ios', true, {'react-native-blob-util': {
+            fs: {dirs: {CacheDir: '/cache'}, unlink: async () => {}},
+        }});
+        let nativePath;
+        env.mocks['react-native'].NativeModules.PdfManager.loadFile = async path => {
+            nativePath = path;
+            return [1, 5, 100, 200];
+        };
+        for (const name of ['Plain Gift.pdf', '50% Gift.pdf', '100%.pdf', 'a%20b.pdf', 'a%2520b.pdf', '中文 5% #1.pdf']) {
+            const pdf = env.make('index.js', props);
+            pdf._mounted = true;
+            await pdf._prepareFile({uri: `file:///docs/${encodeURIComponent(name)}`});
+            const decoded = `/docs/${name}`;
+            assert.equal(pdf.state.path, decoded);
+            const tree = pdf.render();
+            const host = tree.type === 'View' ? tree.props.children[0] : tree;
+            if (host.type === 'JSPDF') {
+                assert.equal(host.props.path, decoded);
+                const viewer = env.make('PdfView.js', host.props);
+                viewer.componentDidMount();
+                await Promise.resolve();
+                viewer.componentWillUnmount();
+            } else {
+                nativePath = host.props.path;
+            }
+            assert.equal(decodeURIComponent(nativePath), decoded);
+        }
+    });
+}
+
+test('blob URLs, Android file paths and Windows native paths stay unchanged', async () => {
+    for (const [os, path] of [['ios', 'blob:abc%20def'], ['android', '/50% Gift.pdf'], ['windows', 'C:/50% Gift.pdf']]) {
+        const env = environment(os);
+        const pdf = env.make('index.js');
+        Object.assign(pdf.state, {isDownloaded: true, path});
+        const tree = pdf.render();
+        if (os === 'android') {
+            env.mocks['react-native'].NativeModules.PdfManager.loadFile = async value => value;
+            assert.equal(await env.mocks['./PdfManager'].default.loadFile(tree.props.path), path);
+        } else {
+            assert.equal(tree.props.children[0].props.path, path);
+        }
+    }
 });
 
 for (const scenario of ['success', 'http-error', 'copy-error']) {
