@@ -82,7 +82,6 @@ export default class PdfView extends Component {
             fileNo: -1,
             numberOfPages: 0,
             page: -1,
-            currentPage: -1,
             pageAspectRate: 0.5,
             pdfPageSize: {width: 0, height: 0},
             contentContainerSize: {width: 0, height: 0},
@@ -104,6 +103,9 @@ export default class PdfView extends Component {
         PdfManager.loadFile(this.props.path, this.props.password)
             .then((pdfInfo) => {
                 if (this._mounted) {
+                    // FlatList may act on a later nonzero initialScrollIndex. Freeze it before
+                    // mounting the list so a page echoed by the parent cannot move it.
+                    this._initialPage = this._pendingPage;
                     const fileNo = pdfInfo[0];
                     const numberOfPages = pdfInfo[1];
                     const width = pdfInfo[2];
@@ -139,7 +141,8 @@ export default class PdfView extends Component {
             });
         }
 
-        if (this.props.horizontal !== prevProps.horizontal || this.props.page !== prevProps.page) {
+        const pageRequested = this.props.page !== prevProps.page && this.props.page !== this._reportedPage;
+        if (this.props.horizontal !== prevProps.horizontal || pageRequested) {
             this.setPage(this.props.page);
         }
 
@@ -363,9 +366,9 @@ export default class PdfView extends Component {
     };
 
     _onPageChanged = (page, numberOfPages) => {
-        if (this.props.onPageChanged && this.state.currentPage !== page) {
+        if (this.props.onPageChanged && this._reportedPage !== page) {
+            this._reportedPage = page;
             this.props.onPageChanged(page, numberOfPages);
-            this.setState({currentPage: page});
         }
     };
 
@@ -446,7 +449,7 @@ export default class PdfView extends Component {
             windowSize: 3,
             getItemLayout: this._getItemLayout,
             maxToRenderPerBatch: 1,
-            initialScrollIndex: this._pageIndex(this._pendingPage ?? this.props.page),
+            initialScrollIndex: this._pageIndex(this._initialPage),
             onViewableItemsChanged: this._onViewableItemsChanged,
             viewabilityConfig: VIEWABILITYCONFIG,
             onScroll: this._onScroll,

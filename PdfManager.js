@@ -8,7 +8,14 @@
 
 'use strict';
 
-const PdfManagerNative = require('react-native').NativeModules.PdfManager;
+const {NativeModules, Platform} = require('react-native');
+const PdfManagerNative = NativeModules.PdfManager;
+
+// Installed iOS builds percent-decode file paths again in PdfManager.mm and
+// RNPDFPdfView.mm. A literal '%' can make that decode return nil or open a
+// different file. PDFKit handles blob URLs separately, without decoding them.
+export const toNativePath = (path) =>
+    Platform.OS === 'ios' && !path.startsWith('blob:') ? path.replace(/%/g, '%25') : path;
 
 export default class PdfManager {
 
@@ -21,7 +28,7 @@ export default class PdfManager {
             password = "";
         }
 
-        return PdfManagerNative.loadFile(path, password);
+        return PdfManagerNative.loadFile(toNativePath(path), password);
     }
 
     static closeFile(id) {

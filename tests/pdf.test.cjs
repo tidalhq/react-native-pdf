@@ -7,7 +7,7 @@ const babel = require('@babel/core');
 
 const root = path.resolve(__dirname, '..');
 const compiled = new Map();
-function load(file, mocks, timers, fabric = true) {
+function loadModule(file, mocks, timers, fabric = true) {
     if (!compiled.has(file)) {
         compiled.set(file, babel.transformFileSync(path.join(root, file), {
             babelrc: false, configFile: false,
@@ -25,7 +25,7 @@ function load(file, mocks, timers, fabric = true) {
         setTimeout: fn => { const id = ++timers.id; timers.jobs.set(id, fn); return id; },
         clearTimeout: id => timers.jobs.delete(id),
     }, {filename: file});
-    return exports.default;
+    return exports;
 }
 function environment(os = 'ios', fabric = true, extra = {}) {
     const timers = {id: 0, jobs: new Map(), run() {
@@ -43,22 +43,23 @@ function environment(os = 'ios', fabric = true, extra = {}) {
     const mocks = {
         react: React,
         'react-native': {Platform: {OS: os}, StyleSheet: {create: x => x},
-            View: 'View', Text: 'Text', ScrollView: 'ScrollView', Image: {},
+            View: 'View', Text: 'Text', ScrollView: 'ScrollView', Image: {resolveAssetSource: source => source},
+            NativeModules: {PdfManager: {loadFile: async () => [1, 5, 100, 200], closeFile() {}}},
             requireNativeComponent: () => 'WindowsPDF'},
         'deprecated-react-native-prop-types': {ViewPropTypes: {}},
         './fabric/RNPDFPdfNativeComponent': {__esModule: true, default: 'NativePDF',
             Commands: {setNativePage: (...args) => calls.push(args)}},
         'react-native-blob-util': {},
-        './PdfManager': {loadFile: async () => [1, 5, 100, 200], closeFile() {}},
         './PdfPageView': 'Page', './DoubleTapView': 'DoubleTap',
         './PinchZoomView': 'PinchZoom', './PdfViewFlatList': 'FlatList',
         ...extra,
     };
+    mocks['./PdfManager'] ??= loadModule('PdfManager.js', mocks, timers, fabric);
     let imports = 0;
     Object.defineProperty(mocks, './PdfView', {get() { imports++; return extra['./PdfView'] || 'JSPDF'; }});
     return {timers, mocks, calls, imports: () => imports,
         make(file, props = {}) {
-            const Type = load(file, mocks, timers, fabric);
+            const Type = loadModule(file, mocks, timers, fabric).default;
             return new Type({...Type.defaultProps, ...props});
         }};
 }
@@ -117,6 +118,94 @@ test('imperative navigation is independent of unchanged controlled page; latest 
     assert.deepEqual(indices, [3, 2]);
 });
 
+function updateProps(pdf, changes) {
+    const previous = pdf.props;
+    pdf.props = {...previous, ...changes};
+    pdf.componentDidUpdate(previous);
+}
+
+test('echoing the visible page does not scroll the list or change its initial index', async () => {
+    const {env, pdf, indices} = await viewer({onPageChanged: page => updateProps(pdf, {page})});
+    env.timers.run();
+    pdf._onViewableItemsChanged({viewableItems: [{index: 1}]});
+    env.timers.run();
+    assert.deepEqual(indices, [0]);
+    assert.equal(pdf._renderList().props.initialScrollIndex, 0);
+    updateProps(pdf, {horizontal: true});
+    env.timers.run();
+    assert.deepEqual(indices, [0, 1]);
+});
+
+test('an echoed page cannot replace a pending explicit request', async () => {
+    const {env, pdf, indices} = await viewer({onPageChanged: page => updateProps(pdf, {page})});
+    pdf.setPage(4);
+    pdf._onPageChanged(2, 5);
+    assert.equal(pdf.props.page, 2);
+    env.timers.run();
+    assert.deepEqual(indices, [3]);
+});
+
+for (const fabric of [true, false]) {
+    test(`PDFKit ignores page echoes but follows controlled and imperative navigation, Fabric=${fabric}`, () => {
+        const env = environment('ios', fabric);
+        const pdf = env.make('index.js', {source: {uri: 'file:///a.pdf'},
+            onPageChanged: page => updateProps(pdf, {page})});
+        pdf.state.isDownloaded = true;
+        const host = () => pdf.render().props.children[0].props;
+        const commands = [];
+        host().ref({setNativeProps: props => commands.push(props.page)});
+        const pages = () => fabric ? env.calls.map(call => call[1]) : commands;
+        host().onChange({nativeEvent: {message: 'pageChanged|2|5'}});
+        assert.equal(pdf.props.page, 2);
+        assert.equal(host().page, 1);
+        assert.deepEqual(pages(), []);
+        updateProps(pdf, {page: 3});
+        assert.equal(host().page, 3);
+        pdf.setPage(4);
+        host().onChange({nativeEvent: {message: 'pageChanged|4|5'}});
+        assert.equal(host().page, 4);
+        assert.deepEqual(pages(), [3, 4]);
+        pdf._loadFromSource = () => {};
+        updateProps(pdf, {source: {uri: 'file:///b.pdf'}, page: 1});
+        assert.equal(host().page, 1);
+        updateProps(pdf, {page: 4});
+        assert.deepEqual(pages(), [3, 4, 4]);
+    });
+}
+
+for (const mode of ['horizontal', 'enablePaging']) {
+    test(`PDFKit keeps the visible page or pending target in the render that changes ${mode}`, () => {
+        const env = environment();
+        const pdf = env.make('index.js', {source: {uri: 'file:///a.pdf'}});
+        pdf.state.isDownloaded = true;
+        const host = () => pdf.render().props.children[0].props;
+        host().ref({});
+        const report = page => host().onChange({nativeEvent: {message: `pageChanged|${page}|8`}});
+        const toggle = (expected, changes = {}) => {
+            const previous = pdf.props;
+            pdf.props = {...previous, [mode]: !previous[mode], ...changes};
+            // Native repositions during this render, before componentDidUpdate can send a command.
+            assert.equal(host().page, expected);
+            pdf.componentDidUpdate(previous);
+            assert.equal(host().page, expected);
+        };
+        report(5);
+        toggle(5);
+        report(6);
+        updateProps(pdf, {page: 6});
+        assert.equal(host().page, 5);
+        toggle(6);
+        pdf.setPage(8);
+        report(7);
+        toggle(8);
+        report(8);
+        report(4);
+        toggle(4);
+        toggle(2, {page: 2});
+        assert.deepEqual(env.calls.map(call => call[1]), [8]);
+    });
+}
+
 test('navigation from onLoadComplete waits for list ref', async () => {
     const env = environment();
     const indices = [];
@@ -165,6 +254,7 @@ test('request before document load survives a zero page count', async () => {
     pdf.componentDidMount(); pdf._getRef({scrollToIndex: ({index}) => indices.push(index)});
     pdf.setPage(4); env.timers.run(); assert.deepEqual(indices, []);
     resolve([1, 5, 100, 200]); await Promise.resolve(); env.timers.run();
+    assert.equal(pdf._renderList().props.initialScrollIndex, 3);
     assert.deepEqual(indices, [3]);
 });
 
@@ -204,6 +294,57 @@ test('custom wrapper receives navigation ref and retains pinch ownership', async
     pdf.setPage(2); env.timers.run(); assert.deepEqual(indices, [1]);
     pdf.props = {...pdf.props, customFlatListWrapper: undefined};
     assert.equal(pdf._shouldEnablePinchZoom(), true);
+});
+
+for (const [route, props] of [
+    ['PDFKit', {}], ['overlay', {renderPageOverlay: () => null}],
+    ['single-page preview', {singlePage: true}], ['legacy', {usePDFKit: false}],
+    ['single-page overlay', {singlePage: true, renderPageOverlay: () => null}],
+]) {
+    test(`iOS ${route}: native percent decoding recovers the exact local filename`, async () => {
+        const env = environment('ios', true, {'react-native-blob-util': {
+            fs: {dirs: {CacheDir: '/cache'}, unlink: async () => {}},
+        }});
+        let nativePath;
+        env.mocks['react-native'].NativeModules.PdfManager.loadFile = async path => {
+            nativePath = path;
+            return [1, 5, 100, 200];
+        };
+        for (const name of ['Plain Gift.pdf', '50% Gift.pdf', '100%.pdf', 'a%20b.pdf', 'a%2520b.pdf', '中文 5% #1.pdf']) {
+            const pdf = env.make('index.js', props);
+            pdf._mounted = true;
+            await pdf._prepareFile({uri: `file:///docs/${encodeURIComponent(name)}`});
+            const decoded = `/docs/${name}`;
+            assert.equal(pdf.state.path, decoded);
+            const tree = pdf.render();
+            const host = tree.type === 'View' ? tree.props.children[0] : tree;
+            if (host.type === 'JSPDF') {
+                assert.equal(host.props.path, decoded);
+                const viewer = env.make('PdfView.js', host.props);
+                viewer.componentDidMount();
+                await Promise.resolve();
+                viewer.componentWillUnmount();
+            } else {
+                nativePath = host.props.path;
+            }
+            assert.equal(decodeURIComponent(nativePath), decoded);
+        }
+    });
+}
+
+test('blob URLs, Android file paths and Windows native paths stay unchanged', async () => {
+    for (const [os, path] of [['ios', 'blob:abc%20def'], ['android', '/50% Gift.pdf'], ['windows', 'C:/50% Gift.pdf']]) {
+        const env = environment(os);
+        const pdf = env.make('index.js');
+        Object.assign(pdf.state, {isDownloaded: true, path});
+        const tree = pdf.render();
+        if (os === 'android') {
+            env.mocks['react-native'].NativeModules.PdfManager.loadFile = async value => value;
+            assert.equal(await env.mocks['./PdfManager'].default.loadFile(tree.props.path), path);
+        } else {
+            assert.equal(tree.props.children[0].props.path, path);
+        }
+    }
 });
 
 for (const scenario of ['success', 'http-error', 'copy-error']) {

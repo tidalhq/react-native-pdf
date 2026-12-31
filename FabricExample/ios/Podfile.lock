@@ -1450,7 +1450,7 @@ PODS:
     - Yoga
   - react-native-orientation-locker (1.7.0):
     - React-Core
-  - react-native-pdf (7.0.5-tw.0):
+  - react-native-pdf (7.0.5-tw.1):
     - hermes-engine
     - RCTRequired
     - RCTTypeSafety
@@ -2225,7 +2225,7 @@ SPEC CHECKSUMS:
   React-mutationobservernativemodule: 530bff1bba9511a5133e3cf8170e3b2c0df49e89
   react-native-blob-util: 6e9ac06872baaa45300ac5ef4d84c2718d843f57
   react-native-orientation-locker: cc6f357b289a2e0dd2210fea0c52cb8e0727fdaa
-  react-native-pdf: 15063d8c96b8bb8bd92c15e46afcbeb309c73d6b
+  react-native-pdf: 28bcbe76a8515888c5d273259521423bfcb01ae7
   react-native-safe-area-context: 58eeaba7cb5b8e03bfe91a655d995042f89a74df
   React-NativeModulesApple: 2b658272ca69df0694cf5d54f9510aa7c33977bc
   React-networking: 6be0b80e18e710dd30e77b04838ec46666a7bb78
