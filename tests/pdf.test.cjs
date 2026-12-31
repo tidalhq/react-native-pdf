@@ -173,6 +173,39 @@ for (const fabric of [true, false]) {
     });
 }
 
+for (const mode of ['horizontal', 'enablePaging']) {
+    test(`PDFKit keeps the visible page or pending target in the render that changes ${mode}`, () => {
+        const env = environment();
+        const pdf = env.make('index.js', {source: {uri: 'file:///a.pdf'}});
+        pdf.state.isDownloaded = true;
+        const host = () => pdf.render().props.children[0].props;
+        host().ref({});
+        const report = page => host().onChange({nativeEvent: {message: `pageChanged|${page}|8`}});
+        const toggle = (expected, changes = {}) => {
+            const previous = pdf.props;
+            pdf.props = {...previous, [mode]: !previous[mode], ...changes};
+            // Native repositions during this render, before componentDidUpdate can send a command.
+            assert.equal(host().page, expected);
+            pdf.componentDidUpdate(previous);
+            assert.equal(host().page, expected);
+        };
+        report(5);
+        toggle(5);
+        report(6);
+        updateProps(pdf, {page: 6});
+        assert.equal(host().page, 5);
+        toggle(6);
+        pdf.setPage(8);
+        report(7);
+        toggle(8);
+        report(8);
+        report(4);
+        toggle(4);
+        toggle(2, {page: 2});
+        assert.deepEqual(env.calls.map(call => call[1]), [8]);
+    });
+}
+
 test('navigation from onLoadComplete waits for list ref', async () => {
     const env = environment();
     const indices = [];

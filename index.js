@@ -142,8 +142,7 @@ export default class Pdf extends Component {
         const curSource = Image.resolveAssetSource(prevProps.source);
 
         if ((nextSource.uri !== curSource.uri)) {
-            this._pdfKitPage = this._root && !this._usesJSRenderer() ? this.props.page : undefined;
-            this._reportedPage = undefined;
+            if (this._pdfKit) this._resetPdfKit();
             // if has download task, then cancel it.
             if (this.lastRNBFTask && this.lastRNBFTask.cancel) {
                 this.lastRNBFTask.cancel(err => {
@@ -153,9 +152,15 @@ export default class Pdf extends Component {
             } else {
                 this._loadFromSource(this.props.source);
             }
-        } else if (Platform.OS === 'ios' && !this._usesJSRenderer() &&
-            this.props.page !== prevProps.page && this.props.page !== this._reportedPage) {
-            this.setPage(this.props.page);
+        } else if (this._pdfKit) {
+            // A mode change already navigates in the native prop update.
+            if (this._pdfKitModeChanged()) {
+                this._pdfKit.page = this._pdfKitPageForRender();
+                if (this._pdfKitPageRequested()) this._pdfKit.pending = true;
+            } else if (this._pdfKitPageRequested()) {
+                this.setPage(this.props.page);
+            }
+            this._pdfKit.props = this.props;
         }
     }
 
@@ -378,12 +383,31 @@ export default class Pdf extends Component {
     _usesJSRenderer = () => Platform.OS === 'android' ||
         (Platform.OS === 'ios' && (Boolean(this.props.renderPageOverlay) || !this.props.usePDFKit));
 
-    // PDFKit jumps to the page top on a prop change. Only pass the initial page
-    // and explicit commands, never a page the parent echoes from onPageChanged.
     _setNativeRef = (component) => {
         this._root = component;
-        this._pdfKitPage = component ? this.props.page : undefined;
-        this._reportedPage = undefined;
+        if (component && Platform.OS === 'ios') this._resetPdfKit();
+        else this._pdfKit = null;
+    };
+
+    _resetPdfKit = () => {
+        this._pdfKit = {props: this.props, page: this.props.page, reported: undefined, pending: false};
+    };
+
+    _pdfKitModeChanged = () => this.props.horizontal !== this._pdfKit.props.horizontal ||
+        this.props.enablePaging !== this._pdfKit.props.enablePaging;
+
+    _pdfKitPageRequested = () => this.props.page !== this._pdfKit.props.page &&
+        this.props.page !== this._pdfKit.reported;
+
+    _pdfKitPageForRender = () => {
+        if (!this._pdfKit) return this.props.page;
+        const {page, reported, pending} = this._pdfKit;
+        // Normally changing the prop for an echoed page would jump to its top.
+        // Changing direction or paging, however, makes PDFKit navigate in this
+        // very update. Give it the visible page unless a command takes priority.
+        if (!this._pdfKitModeChanged()) return page;
+        if (this._pdfKitPageRequested()) return this.props.page;
+        return pending ? page : reported ?? page;
     };
 
     setPage( pageNumber ) {
@@ -397,7 +421,10 @@ export default class Pdf extends Component {
         if (!this._root) return;
 
         // Fabric compares the page prop with the last command, not the visible page.
-        if (Platform.OS === 'ios') this._pdfKitPage = pageNumber;
+        if (this._pdfKit) {
+            this._pdfKit.page = pageNumber;
+            this._pdfKit.pending = pageNumber !== this._pdfKit.reported;
+        }
         if (global?.nativeFabricUIManager) {
             PdfViewCommands.setNativePage(this._root, pageNumber);
         } else {
@@ -446,8 +473,12 @@ export default class Pdf extends Component {
                 tableContents
                 );
             } else if (message[0] === 'pageChanged') {
-                this._reportedPage = Number(message[1]);
-                this.props.onPageChanged && this.props.onPageChanged(this._reportedPage, Number(message[2]));
+                const page = Number(message[1]);
+                if (this._pdfKit) {
+                    this._pdfKit.reported = page;
+                    if (page === this._pdfKit.page) this._pdfKit.pending = false;
+                }
+                this.props.onPageChanged && this.props.onPageChanged(page, Number(message[2]));
             } else if (message[0] === 'error') {
                 this._onError(new Error(message[1]));
             } else if (message[0] === 'pageSingleTap') {
@@ -510,7 +541,7 @@ export default class Pdf extends Component {
                     <PdfCustom
                         ref={this._setNativeRef}
                         {...this.props}
-                        page={Platform.OS === 'ios' ? this._pdfKitPage ?? this.props.page : this.props.page}
+                        page={this._pdfKitPageForRender()}
                         style={[
                             Platform.OS === 'windows'
                                 ? {flex: 1, backgroundColor: '#EEE'}
