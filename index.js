@@ -24,6 +24,7 @@ import ReactNativeBlobUtil from 'react-native-blob-util'
 import {ViewPropTypes} from 'deprecated-react-native-prop-types';
 const SHA1 = require('crypto-js/sha1');
 import PdfView from './PdfView';
+import { toNativePath } from './PdfManager';
 
 export default class Pdf extends Component {
 
@@ -481,7 +482,7 @@ export default class Pdf extends Component {
                                                     {...this.props}
                                                     page={this._pdfKitPage}
                                                     style={[{backgroundColor: '#EEE',overflow: 'hidden'}, this.props.style]}
-                                                    path={this.state.path}
+                                                    path={toNativePath(this.state.path)}
                                                     onChange={this._onChange}
                                                 />
                                             ):(<PdfView
