@@ -43,7 +43,7 @@ function environment(os = 'ios', fabric = true, extra = {}) {
     const mocks = {
         react: React,
         'react-native': {Platform: {OS: os}, StyleSheet: {create: x => x},
-            View: 'View', Text: 'Text', ScrollView: 'ScrollView', Image: {},
+            View: 'View', Text: 'Text', ScrollView: 'ScrollView', Image: {resolveAssetSource: source => source},
             requireNativeComponent: () => 'WindowsPDF'},
         'deprecated-react-native-prop-types': {ViewPropTypes: {}},
         './fabric/RNPDFPdfNativeComponent': {__esModule: true, default: 'NativePDF',
@@ -117,6 +117,61 @@ test('imperative navigation is independent of unchanged controlled page; latest 
     assert.deepEqual(indices, [3, 2]);
 });
 
+function updateProps(pdf, changes) {
+    const previous = pdf.props;
+    pdf.props = {...previous, ...changes};
+    pdf.componentDidUpdate(previous);
+}
+
+test('echoing the visible page does not scroll the list or change its initial index', async () => {
+    const {env, pdf, indices} = await viewer({onPageChanged: page => updateProps(pdf, {page})});
+    env.timers.run();
+    pdf._onViewableItemsChanged({viewableItems: [{index: 1}]});
+    env.timers.run();
+    assert.deepEqual(indices, [0]);
+    assert.equal(pdf._renderList().props.initialScrollIndex, 0);
+    updateProps(pdf, {horizontal: true});
+    env.timers.run();
+    assert.deepEqual(indices, [0, 1]);
+});
+
+test('an echoed page cannot replace a pending explicit request', async () => {
+    const {env, pdf, indices} = await viewer({onPageChanged: page => updateProps(pdf, {page})});
+    pdf.setPage(4);
+    pdf._onPageChanged(2, 5);
+    assert.equal(pdf.props.page, 2);
+    env.timers.run();
+    assert.deepEqual(indices, [3]);
+});
+
+for (const fabric of [true, false]) {
+    test(`PDFKit ignores page echoes but follows controlled and imperative navigation, Fabric=${fabric}`, () => {
+        const env = environment('ios', fabric);
+        const pdf = env.make('index.js', {source: {uri: 'file:///a.pdf'},
+            onPageChanged: page => updateProps(pdf, {page})});
+        pdf.state.isDownloaded = true;
+        const host = () => pdf.render().props.children[0].props;
+        const commands = [];
+        host().ref({setNativeProps: props => commands.push(props.page)});
+        const pages = () => fabric ? env.calls.map(call => call[1]) : commands;
+        host().onChange({nativeEvent: {message: 'pageChanged|2|5'}});
+        assert.equal(pdf.props.page, 2);
+        assert.equal(host().page, 1);
+        assert.deepEqual(pages(), []);
+        updateProps(pdf, {page: 3});
+        assert.equal(host().page, 3);
+        pdf.setPage(4);
+        host().onChange({nativeEvent: {message: 'pageChanged|4|5'}});
+        assert.equal(host().page, 4);
+        assert.deepEqual(pages(), [3, 4]);
+        pdf._loadFromSource = () => {};
+        updateProps(pdf, {source: {uri: 'file:///b.pdf'}, page: 1});
+        assert.equal(host().page, 1);
+        updateProps(pdf, {page: 4});
+        assert.deepEqual(pages(), [3, 4, 4]);
+    });
+}
+
 test('navigation from onLoadComplete waits for list ref', async () => {
     const env = environment();
     const indices = [];
@@ -165,6 +220,7 @@ test('request before document load survives a zero page count', async () => {
     pdf.componentDidMount(); pdf._getRef({scrollToIndex: ({index}) => indices.push(index)});
     pdf.setPage(4); env.timers.run(); assert.deepEqual(indices, []);
     resolve([1, 5, 100, 200]); await Promise.resolve(); env.timers.run();
+    assert.equal(pdf._renderList().props.initialScrollIndex, 3);
     assert.deepEqual(indices, [3]);
 });
 

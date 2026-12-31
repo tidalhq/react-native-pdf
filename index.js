@@ -141,6 +141,8 @@ export default class Pdf extends Component {
         const curSource = Image.resolveAssetSource(prevProps.source);
 
         if ((nextSource.uri !== curSource.uri)) {
+            this._pdfKitPage = this._root && !this._usesJSRenderer() ? this.props.page : undefined;
+            this._reportedPage = undefined;
             // if has download task, then cancel it.
             if (this.lastRNBFTask && this.lastRNBFTask.cancel) {
                 this.lastRNBFTask.cancel(err => {
@@ -150,6 +152,9 @@ export default class Pdf extends Component {
             } else {
                 this._loadFromSource(this.props.source);
             }
+        } else if (Platform.OS === 'ios' && !this._usesJSRenderer() &&
+            this.props.page !== prevProps.page && this.props.page !== this._reportedPage) {
+            this.setPage(this.props.page);
         }
     }
 
@@ -372,25 +377,31 @@ export default class Pdf extends Component {
     _usesJSRenderer = () => Platform.OS === 'android' ||
         (Platform.OS === 'ios' && (Boolean(this.props.renderPageOverlay) || !this.props.usePDFKit));
 
+    // PDFKit jumps to the page top on a prop change. Only pass the initial page
+    // and explicit commands, never a page the parent echoes from onPageChanged.
+    _setNativeRef = (component) => {
+        this._root = component;
+        this._pdfKitPage = component ? this.props.page : undefined;
+        this._reportedPage = undefined;
+    };
+
     setPage( pageNumber ) {
         if ( (pageNumber === null) || (isNaN(pageNumber)) ) {
             throw new Error('Specified pageNumber is not a number');
         }
         if (this._usesJSRenderer()) {
             this._root && this._root.setPage(pageNumber);
-        } else if (!!global?.nativeFabricUIManager ) {
-            if (this._root) {
-                PdfViewCommands.setNativePage(
-                    this._root,
-                    pageNumber,
-                );
-            }
-          } else {
-            this.setNativeProps({
-                page: pageNumber
-            });
-          }
-        
+            return;
+        }
+        if (!this._root) return;
+
+        // Fabric compares the page prop with the last command, not the visible page.
+        if (Platform.OS === 'ios') this._pdfKitPage = pageNumber;
+        if (global?.nativeFabricUIManager) {
+            PdfViewCommands.setNativePage(this._root, pageNumber);
+        } else {
+            this.setNativeProps({page: pageNumber});
+        }
     }
 
     _onChange = (event) => {
@@ -434,7 +445,8 @@ export default class Pdf extends Component {
                 tableContents
                 );
             } else if (message[0] === 'pageChanged') {
-                this.props.onPageChanged && this.props.onPageChanged(Number(message[1]), Number(message[2]));
+                this._reportedPage = Number(message[1]);
+                this.props.onPageChanged && this.props.onPageChanged(this._reportedPage, Number(message[2]));
             } else if (message[0] === 'error') {
                 this._onError(new Error(message[1]));
             } else if (message[0] === 'pageSingleTap') {
@@ -495,8 +507,9 @@ export default class Pdf extends Component {
             return (
                 <View style={[this.props.style, {overflow: 'hidden'}]}>
                     <PdfCustom
-                        ref={component => (this._root = component)}
+                        ref={this._setNativeRef}
                         {...this.props}
+                        page={Platform.OS === 'ios' ? this._pdfKitPage ?? this.props.page : this.props.page}
                         style={[
                             Platform.OS === 'windows'
                                 ? {flex: 1, backgroundColor: '#EEE'}
