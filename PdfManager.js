@@ -8,7 +8,20 @@
 
 'use strict';
 
-const PdfManagerNative = require('react-native').NativeModules.PdfManager;
+const { NativeModules, Platform } = require('react-native');
+
+const PdfManagerNative = NativeModules.PdfManager;
+
+/**
+ * Convert a decoded file path to the path to pass to native code.
+ *
+ * iOS native code percent-decodes every file path. Without this escape, a `%` in the filename makes
+ * that decode return nil, which crashes PDFKit, or a path to a different file.
+ *
+ * Keep this while any installed build decodes the path in `PdfManager.mm` or `RNPDFPdfView.mm`.
+ */
+export const toNativePath = (path) =>
+    Platform.OS === 'ios' && !path.startsWith('blob:') ? path.replace(/%/g, '%25') : path;
 
 export default class PdfManager {
 
@@ -21,7 +34,7 @@ export default class PdfManager {
             password = "";
         }
 
-        return PdfManagerNative.loadFile(path, password);
+        return PdfManagerNative.loadFile(toNativePath(path), password);
     }
 
     static closeFile(id) {
